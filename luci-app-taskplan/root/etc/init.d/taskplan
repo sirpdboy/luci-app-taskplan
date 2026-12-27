@@ -4,6 +4,7 @@
 
 START=99
 STOP=10
+USE_PROCD=1
 TMP=/etc/taskplan
 LOG=$TMP/taskplan.log
 TT=/etc/taskplan/taskplanrun
@@ -23,14 +24,11 @@ run_taskplan()
         uci -q get taskplan.@global[0].customscript2 > /etc/taskplan/taskplancustomscript2 && \
         sed -i 's/\r$//' /etc/taskplan/taskplancustomscript2
     
-    ssum=$(uci -q show taskplan | grep -c "stime\[[0-9]\]" || echo 0)
-    lsum=$(uci -q show taskplan | grep -c "ltime\[[0-9]\]" || echo 0)
-    
-    # 清空crontab中的taskplan条目
-    sed -i '/taskplanhandler/d' $CR >/dev/null 2>&1
-    
+    local i
+
     # 处理定时任务
-    for i in $(seq 0 $((ssum-1)) 2>/dev/null); do
+    i=0
+    while uci -q get "taskplan.@stime[$i]" >/dev/null; do
         enable=$(uci -q get taskplan.@stime[$i].enable)
         if [ "x$enable" = "x1" ]; then
             month=$(uci -q get taskplan.@stime[$i].month || echo "*")
@@ -63,13 +61,15 @@ run_taskplan()
             esac
             echo "$cmd" >> $CR
         fi
+        i=$((i + 1))
     done
 
     # 创建启动任务脚本
     echo "#!/bin/sh" > $TT
     chmod +x $TT
     
-    for i in $(seq 0 $((lsum-1)) 2>/dev/null); do
+    i=0
+    while uci -q get "taskplan.@ltime[$i]" >/dev/null; do
         enable=$(uci -q get taskplan.@ltime[$i].enable)
         if [ "x$enable" = "x1" ]; then
             stype=$(uci -q get taskplan.@ltime[$i].stype)
@@ -94,12 +94,18 @@ run_taskplan()
                 16) echo  "(sleep $delay && /usr/bin/taskplanhandler restartlan Startup_task) &" >>$TT ;;
             esac
         fi
+        i=$((i + 1))
     done
 
     echo 'exit 0' >> $TT
 }
 
-start()
+service_triggers()
+{
+    procd_add_reload_trigger "taskplan"
+}
+
+start_service()
 {
     del_cru
     run_taskplan
@@ -109,20 +115,18 @@ start()
 
 boot()
 {
-    # 启动时执行
-    del_cru
-    run_taskplan
-    /etc/init.d/cron reload
+    start
 
     if [ -f $TT ] && [ -s $TT ]; then
         echo "$(date +'%Y-%m-%d %H:%M:%S'): Executing taskplanrun at boot" >> $LOG
-        bash $TT >> $LOG 2>&1 &
+        # 延时任务不能占用 procd 的服务锁，否则会阻塞后续 reload
+        bash "$TT" >> "$LOG" 2>&1 1000>&- &
     else
         echo "$(date +'%Y-%m-%d %H:%M:%S'): taskplanrun file not found or empty at boot" >> $LOG
     fi
 }
 
-stop()
+stop_service()
 {
     del_cru
     /etc/init.d/cron reload
@@ -136,7 +140,8 @@ restart()
 }
 del_cru()
 {   
-    sed -i '/taskplanhandler/d' $CR >/dev/null 2>&1 || true
+    # 只清理插件生成的定时任务
+    sed -i '/[[:space:]]\/usr\/bin\/taskplanhandler [^[:space:]]* Scheduled_task$/d' "$CR" >/dev/null 2>&1 || true
     echo "#!/bin/sh" > $TT  # 清空文件但保留基本结构
     chmod +x $TT
 }

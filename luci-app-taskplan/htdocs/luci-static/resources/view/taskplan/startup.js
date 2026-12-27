@@ -1,16 +1,7 @@
 'use strict';
 'require view';
 'require form';
-'require ui';
 'require uci';
-'require rpc';
-
-var callExec = rpc.declare({
-    object: 'luci',
-    method: 'exec',
-    params: ['command'],
-    expect: { result: 0 }
-});
 
 return view.extend({
     load: function() {
@@ -74,13 +65,6 @@ return view.extend({
         delay.datatype = 'uinteger';
         delay.default = 10;
         delay.optional = false;
-
-        m.apply_on_parse = true;
-        m.on_after_apply = function() {
-            return callExec('/etc/init.d/taskplan start').then(function() {
-                ui.addNotification(null, E('p', {}, _('Tasks updated')));
-            });
-        };
 
         return m.render();
     }
